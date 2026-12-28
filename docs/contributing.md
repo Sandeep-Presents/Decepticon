@@ -4,9 +4,10 @@ For agents, skills, business workflows and client adapters, start with the
 [current extension contract](design/extension-contract.md).
 
 For version selection, local product gates, publication, update channels and
-recovery, follow the [OSS release policy](../RELEASE.md). Do not edit the root
-[CHANGELOG.md](../CHANGELOG.md) by hand. The daily workflow prepares a batch
-for one protected sync PR; it never pushes directly to `main`.
+recovery, follow the [OSS release policy](../RELEASE.md). Add a Proposed entry
+with the PR link to the root [CHAGELOG.md](../CHAGELOG.md). The daily workflow
+prepares a correction and missing-entry batch for one protected sync PR; it
+never pushes directly to `main`.
 
 Contributions are welcome — whether you're a security researcher, AI engineer, or someone who cares about making defense better through offense.
 
@@ -38,7 +39,9 @@ make dogfood
 ## Project Structure
 
 ```
-packages/decepticon/decepticon/  # Framework Python package (LangGraph agents, middleware, tools)
+runtime/quantum-agent/   # Quantum Agent server, work_server, and MCP binary
+
+packages/decepticon/decepticon/  # Python package kept for the published path and library use
 ├── agents/          # Agent factory functions (create_*_agent)
 ├── core/            # Legacy compatibility paths; canonical shared types/utils are in core package
 ├── llm/             # Model profiles, LiteLLM configuration
@@ -50,10 +53,12 @@ packages/decepticon/decepticon/skills/  # Reusable capability knowledge
 clients/
 ├── launcher/        # Installed Go launcher
 ├── cli/             # TypeScript/Ink terminal UI
+├── desktop/         # Tauri work shell; not in the OSS installer
 └── shared/          # Shared streaming utilities (@decepticon/streaming)
 
 config/              # LiteLLM proxy config (litellm.yaml)
-containers/          # Dockerfile per service
+containers/          # Dockerfile per service. Source Compose builds
+                     # containers/quantum-agent.Dockerfile for the langgraph service.
 ```
 
 ---
@@ -63,7 +68,7 @@ containers/          # Dockerfile per service
 Before opening a PR, run the quality checks:
 
 ```bash
-make quality         # Full gate: Python + CLI + Web (run before opening a PR)
+make quality         # Full gate: Python + CLI + telemetry (run before opening a PR)
 
 make lint            # Python only: ruff check + ruff format --check + basedpyright
 make lint-fix        # Auto-fix Python lint and formatting
@@ -84,7 +89,8 @@ Minimum Python version: **3.13**
    - `packages/decepticon/decepticon/agents/plugins/{name}.py` to demonstrate the community-plugin shape
    The file exposes a `create_{name}_agent()` factory.
 2. Follow the middleware stack pattern from an existing agent (e.g., `standard/recon.py`)
-3. Define the agent's skill sources in the `SkillsMiddleware` configuration
+3. Define the agent's skill sources. Source Quantum uses
+   `DecepticonSkillsMiddleware`. The Python package path uses `SkillsMiddleware`.
 4. **Subagents only**: add a module-level `SUBAGENT_SPEC = SubAgentSpec(...)`
    declaring `parent_agents=(...)`, `bundle=...`, and `priority=...`. Register
    it under `[project.entry-points."decepticon.subagents"]` in `packages/decepticon/pyproject.toml`.
@@ -100,10 +106,9 @@ Decepticon defaults to the lean `standard` bundle. To activate additional
 bundles (e.g. the `plugins` bundle that ships `vulnresearch`), use the
 4-tier hierarchy (highest precedence wins):
 
-1. **`DECEPTICON_PLUGINS` env var** — runtime override:
-   ```bash
-   DECEPTICON_PLUGINS=standard,plugins langgraph dev   # or "*" for all
-   ```
+1. **`DECEPTICON_PLUGINS` env var** — runtime override. Source Compose reads
+   this value and starts `decepticon-quantum-server`. Plugin graphs register
+   only when OpenShell admission is present.
 2. **`.decepticon.toml` in CWD** — per-checkout opt-in:
    ```toml
    [plugins]
@@ -116,23 +121,15 @@ bundles (e.g. the `plugins` bundle that ships `vulnresearch`), use the
    ```
 4. **Hardcoded default** — `["standard"]`.
 
-The OSS repo itself ships with both bundles enabled via the project-level
-`pyproject.toml` (so `make dev` / `make benchmark` work out of the box).
-End-user installs that just `pip install decepticon` get the lean
-`standard`-only default (neo4j and other heavy features are opt-in extras,
-e.g. `decepticon[neo4j]`). Downstream Docker images override via
-`ENV DECEPTICON_PLUGINS=standard,vendor` to activate their own bundle.
+Source Compose sets `DECEPTICON_PLUGINS` to `standard` unless the operator
+overrides it. Quantum reads that environment value before `.decepticon.toml`
+or `pyproject.toml`. The repo `pyproject.toml` still lists `standard` and
+`plugins` for the Python package path. End-user `pip install decepticon`
+keeps the lean `standard` default.
 
-The OSS-shipped `langgraph.json` matches the lean default — it only
-lists the 10 `standard` graphs. To expose plugin graphs to LangGraph
-Platform, emit the manifest dynamically:
-
-```bash
-LANGSERVE_GRAPHS="$(python -m decepticon.graph_registry)" langgraph dev
-```
-
-That CLI emits the merged manifest of every active bundle plus any
-external `decepticon.agents` entry-points.
+Source Quantum registers the selected bundles in process. The leftover
+`langgraph.json` and `python -m decepticon.graph_registry` path belong to the
+published Python image. Do not start source Compose with `langgraph dev`.
 
 ---
 

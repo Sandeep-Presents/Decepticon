@@ -1,6 +1,7 @@
 //! Decepticon OSS Rust runtime. Domain boundaries are grouped by feature.
 
 pub mod agent;
+pub mod api_auth;
 pub mod artifact;
 pub mod assistant_limits;
 pub mod attack_lookup;
@@ -31,9 +32,11 @@ pub mod operator_api;
 pub mod opplan;
 #[cfg(unix)]
 pub mod opscontrol;
+pub mod orchestration;
 pub mod planning;
 pub mod prompt_injection_shield;
 pub(crate) mod proxy_key;
+pub(crate) mod python_tool;
 pub mod quantum_invocation;
 pub mod references;
 pub mod reporting;
@@ -49,6 +52,7 @@ pub mod search;
 pub mod skill_audit;
 pub mod skills;
 pub mod slots;
+pub mod steering;
 pub mod step_budget;
 pub mod subagent_transcript;
 pub mod time_window;

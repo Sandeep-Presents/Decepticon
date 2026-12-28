@@ -49,7 +49,8 @@ def test_every_installation_secret_is_required() -> None:
         assert re.search(rf"\$\{{{var}:\?", text), (
             f"{var} must be a required ${{{var}:?…}} interpolation in docker-compose.yml"
         )
-        assert not re.search(rf"\$\{{{var}:-", text), (
+        # "$${VAR:-}" is shell text inside an inline script, not interpolation.
+        assert not re.search(rf"(?<!\$)\$\{{{var}:-", text), (
             f"{var} must not carry a :-default fallback in docker-compose.yml"
         )
 
@@ -172,6 +173,22 @@ def test_postgres_init_receives_bhce_admin_password() -> None:
         or "postgres-init" in str(mount.get("source", ""))
     ]
     assert init_mounts, "postgres must mount the init scripts that run the admin guard"
+    entrypoint = postgres["entrypoint"]
+    assert entrypoint[:2] == ["bash", "-ec"]
+    assert entrypoint[3] == "--"
+    assert postgres["command"][:2] == ["postgres", "-c"]
+    guard = (ROOT / "containers/postgres-init/reject-legacy-bhce-admin.sh").read_text()
+    script = entrypoint[2].replace("$$", "$")
+    assert script == guard + 'exec /usr/local/bin/docker-entrypoint.sh "$@"'
+    rejected = subprocess.run(
+        ["bash", "-ec", script, "--", "postgres"],
+        env={"PATH": os.environ["PATH"], "BHCE_DEFAULT_ADMIN_PASSWORD": "DecepticonBhceLocal2026!"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert rejected.returncode == 1
+    assert "published legacy default" in rejected.stderr
 
 
 def test_bhce_sidecar_invokes_admin_guard() -> None:
@@ -190,7 +207,7 @@ def test_bhce_sidecar_invokes_admin_guard() -> None:
     assert result.returncode == 0, result.stderr
     sidecar = json.loads(result.stdout)["services"]["bhce-postgres-init"]
     assert sidecar["environment"]["BHCE_DEFAULT_ADMIN_PASSWORD"] == "render-only-test-value"
-    assert "reject-legacy-bhce-admin.sh" in sidecar["command"][-1]
+    assert any("published legacy default" in part for part in sidecar["command"])
 
 
 def test_openshell_and_ad_host_ports_do_not_collide() -> None:

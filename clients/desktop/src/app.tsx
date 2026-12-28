@@ -3,6 +3,7 @@ import { useAtmosphereChrome } from "./atmosphere-chrome";
 import { ComposerExecutionMode } from "./composer-execution-mode";
 import { ComposerModelPicker } from "./composer-model-picker";
 import { AtmosphereSwitch } from "./atmosphere-switch";
+import { loadHabitatAtmosphere, saveHabitatAtmosphere, useHabitatPhase, type AtmospherePhase, type HabitatAtmosphere } from "./backdrop";
 import { WelcomeSkink } from "./welcome-skink";
 import { WelcomeMessage } from "./welcome-message";
 import { workspaceChrome } from "./workspace-chrome";
@@ -12,22 +13,13 @@ import { WorkGlassUnderlay } from "./glass/underlay";
 import { nativeMac, nativeWindows, WindowCaption } from "./window-caption";
 import { WorkspaceSurface } from "./workspace-surface";
 import { ChatComposer, useChatDock } from "./chat-workspace";
-import { IconArrowLeft, IconArrowRight, IconArrowUp, IconPlus } from "./toolbar-icons";
+import { ArrowLeft, ArrowRight, PanelLeft } from "lucide-react";
+import { IconArrowUp, IconPlus } from "./toolbar-icons";
 import { browserPreview, createWork, executionRecord, firstMessage, intakeStatus, intakeTurn, listWorks, provisionWork, sendTurn, timeline, type ExecutionEvent, type FirstMessage, type IntakeStatus, type IntakeTurn, type Work } from "./work-api";
 
 type Draft = { text: string; sendId?: string };
-type Atmosphere = "day" | "dusk" | "night";
 type Page = "chat" | "settings";
 type HistoryEntry = { selected: string | null; page: Page };
-
-const ATMOSPHERE_KEY = "decepticon-desktop-atmosphere-v1";
-function readAtmosphere(): Atmosphere {
-  try {
-    const saved = localStorage.getItem(ATMOSPHERE_KEY);
-    if (saved === "day" || saved === "dusk" || saved === "night") return saved;
-  } catch { return "day"; }
-  return "day";
-}
 const DRAFT_KEY = "decepticon-desktop-work-drafts-v1";
 const SELECTED_KEY = "decepticon-desktop-selected-work-v1";
 function readDrafts(): Record<string, Draft> {
@@ -92,10 +84,11 @@ export function App() {
   const [panel, setPanel] = useState(false);
   const [rail, setRail] = useState(false);
   const [notificationHost, setNotificationHost] = useState<HTMLDivElement | null>(null);
-  const [atmosphere, setAtmosphere] = useState<Atmosphere>(readAtmosphere);
-  function chooseAtmosphere(value: Atmosphere) {
-    setAtmosphere(value);
-    try { localStorage.setItem(ATMOSPHERE_KEY, value); } catch { return; }
+  const [habitat, setHabitat] = useState<HabitatAtmosphere>(loadHabitatAtmosphere);
+  const atmosphere = useHabitatPhase(habitat);
+  function chooseAtmosphere(value: AtmospherePhase) {
+    setHabitat(value);
+    saveHabitatAtmosphere(value);
   }
   useAtmosphereChrome(atmosphere);
   const transcript = useRef<HTMLDivElement>(null);
@@ -364,10 +357,10 @@ export function App() {
     <header className="desktop-toolbar" data-custom-caption={nativeWindows || nativeMac} data-overlay-titlebar={nativeMac || undefined} aria-label="Workspace navigation">
       <div className="desktop-toolbar-glass" role="group" aria-label="Workspace controls">
         <WorkGlassUnderlay radius={17} surface="control" />
-        <button type="button" aria-label="Go back" disabled={!canGoBack} onClick={() => navigateHistory(-1)}><IconArrowLeft /></button>
-        <button type="button" aria-label="Go forward" disabled={!canGoForward} onClick={() => navigateHistory(1)}><IconArrowRight /></button>
+        <button type="button" aria-label="Go back" disabled={!canGoBack} onClick={() => navigateHistory(-1)}><ArrowLeft /></button>
+        <button type="button" aria-label="Go forward" disabled={!canGoForward} onClick={() => navigateHistory(1)}><ArrowRight /></button>
         <button type="button" className="sidebar-toggle" aria-label={rail ? "Collapse sidebar" : "Expand sidebar"} aria-expanded={rail} aria-controls="desktop-navigation" onClick={() => setRail(!rail)}>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.2" /><path d="M9 5v14" /></svg>
+          <PanelLeft />
         </button>
         {nativeWindows ? <DesktopMenubar
           onNewEngagement={() => { selectWork(null); showPage("chat"); setError(""); }}
@@ -398,8 +391,8 @@ export function App() {
           </button>
         </div>
         <GlassNavigation className="desktop-navigation" id="desktop-navigation" current={page === "settings" ? "settings" : selected ?? "new"}>
-          <button type="button" aria-current={chatCurrent} aria-label="New engagement" title="New engagement" onClick={() => { selectWork(null); setError(""); }}><span className="rail-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 5v14M5 12h14" /></svg></span><span>New engagement</span></button>
-          <button type="button" aria-current={page === "settings" ? "page" : undefined} aria-label="Settings" title="Settings" onClick={() => showPage("settings")}><span className="rail-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.3.6.9 1 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" /></svg></span><span>Settings</span></button>
+          <button type="button" aria-current={chatCurrent} aria-label="New engagement" title="New engagement" onClick={() => { selectWork(null); setError(""); }}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg><span aria-hidden="true">New engagement</span></button>
+          <button type="button" aria-current={page === "settings" ? "page" : undefined} aria-label="Settings" title="Settings" onClick={() => showPage("settings")}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.3.6.9 1 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" /></svg><span aria-hidden="true">Settings</span></button>
         </GlassNavigation>
         <div className="rail-rule" />
         {rail && <span className="rail-heading">Engagements</span>}

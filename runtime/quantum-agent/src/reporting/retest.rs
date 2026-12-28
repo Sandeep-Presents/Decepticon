@@ -489,6 +489,7 @@ mod tests {
     use quantum_agent_harness::prelude::{
         BackendRef, GenericFakeChatModel, ModelInfo, StateBackend, messages,
     };
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use std::sync::Arc;
 
@@ -640,6 +641,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlink_or_directory_evidence_is_missing() {
         let workspace = tempfile::tempdir().unwrap();
@@ -670,6 +672,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn list_all_skips_symlink_history_files() {
         let workspace = tempfile::tempdir().unwrap();
@@ -921,9 +924,10 @@ mod tests {
                     .map(|tool| tool.name().to_string())
                     .collect();
                 for name in RETEST_NAMES {
-                    assert!(
-                        !names.iter().any(|attached| attached == name),
-                        "{role} attached {name}"
+                    assert_eq!(
+                        names.iter().any(|attached| attached == name),
+                        matches!(role, "analyst" | "finding_verifier" | "verifier"),
+                        "{role} {name} attachment"
                     );
                 }
             }

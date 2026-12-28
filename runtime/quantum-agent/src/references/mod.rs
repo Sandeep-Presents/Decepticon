@@ -15,7 +15,7 @@ pub mod poc;
 
 use std::path::{Path, PathBuf};
 #[cfg(test)]
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use quantum_agent_harness::prelude::ToolRef;
 
@@ -102,8 +102,10 @@ struct ReferenceReadPause {
 
 #[cfg(test)]
 static REFERENCE_READ_PAUSE: Mutex<Option<ReferenceReadPause>> = Mutex::new(None);
+#[cfg(test)]
+static REFERENCE_READ_PAUSE_OWNER: Mutex<()> = Mutex::new(());
 
-/// Pause a test load after it has read repository files and before it inserts.
+/// Pause a test load after it has read repository files.
 #[cfg(test)]
 pub(super) fn pause_reference_read(root: Option<&Path>) {
     let Some(root) = root.and_then(|path| path.canonicalize().ok()) else {
@@ -136,7 +138,9 @@ pub(super) fn pause_reference_read(root: Option<&Path>) {
 pub(super) fn pause_reference_read(_root: Option<&Path>) {}
 
 #[cfg(test)]
-pub(super) struct ReferenceReadPauseGuard;
+pub(super) struct ReferenceReadPauseGuard {
+    _owner: MutexGuard<'static, ()>,
+}
 
 #[cfg(test)]
 impl Drop for ReferenceReadPauseGuard {
@@ -148,6 +152,9 @@ impl Drop for ReferenceReadPauseGuard {
 #[cfg(test)]
 pub(super) fn install_reference_read_pause(root: &Path) -> ReferenceReadPauseGuard {
     let root = root.canonicalize().expect("pause root");
+    let owner = REFERENCE_READ_PAUSE_OWNER
+        .lock()
+        .expect("reference read pause owner");
     *REFERENCE_READ_PAUSE
         .lock()
         .expect("reference read pause mutex") = Some(ReferenceReadPause {
@@ -155,7 +162,7 @@ pub(super) fn install_reference_read_pause(root: &Path) -> ReferenceReadPauseGua
         arrived: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
         release: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
     });
-    ReferenceReadPauseGuard
+    ReferenceReadPauseGuard { _owner: owner }
 }
 
 #[cfg(test)]
@@ -193,6 +200,325 @@ fn clear_reference_read_pause() {
     *REFERENCE_READ_PAUSE
         .lock()
         .expect("reference read pause mutex") = None;
+}
+
+#[cfg(test)]
+struct ReferenceInsertPause {
+    root: PathBuf,
+    arrived: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+#[cfg(test)]
+static REFERENCE_INSERT_PAUSE: Mutex<Option<ReferenceInsertPause>> = Mutex::new(None);
+#[cfg(test)]
+static REFERENCE_INSERT_PAUSE_OWNER: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(super) fn pause_reference_insert(root: Option<&Path>) {
+    let Some(root) = root.and_then(|path| path.canonicalize().ok()) else {
+        return;
+    };
+    let pause = {
+        let guard = REFERENCE_INSERT_PAUSE
+            .lock()
+            .expect("reference insert pause mutex");
+        guard.as_ref().and_then(|pause| {
+            (pause.root == root).then(|| (pause.arrived.clone(), pause.release.clone()))
+        })
+    };
+    let Some((arrived, release)) = pause else {
+        return;
+    };
+    let (arrived_lock, arrived_cv) = &*arrived;
+    *arrived_lock.lock().expect("reference insert pause arrived") = true;
+    arrived_cv.notify_all();
+    let (release_lock, release_cv) = &*release;
+    let mut released = release_lock.lock().expect("reference insert pause release");
+    while !*released {
+        released = release_cv
+            .wait(released)
+            .expect("reference insert pause release wait");
+    }
+}
+
+#[cfg(not(test))]
+pub(super) fn pause_reference_insert(_root: Option<&Path>) {}
+
+#[cfg(test)]
+pub(super) struct ReferenceInsertPauseGuard {
+    _owner: MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for ReferenceInsertPauseGuard {
+    fn drop(&mut self) {
+        clear_reference_insert_pause();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn install_reference_insert_pause(root: &Path) -> ReferenceInsertPauseGuard {
+    let root = root.canonicalize().expect("insert pause root");
+    let owner = REFERENCE_INSERT_PAUSE_OWNER
+        .lock()
+        .expect("reference insert pause owner");
+    *REFERENCE_INSERT_PAUSE
+        .lock()
+        .expect("reference insert pause mutex") = Some(ReferenceInsertPause {
+        root,
+        arrived: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+        release: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+    });
+    ReferenceInsertPauseGuard { _owner: owner }
+}
+
+#[cfg(test)]
+pub(super) fn wait_for_reference_insert_pause() {
+    let arrived = REFERENCE_INSERT_PAUSE
+        .lock()
+        .expect("reference insert pause mutex")
+        .as_ref()
+        .expect("reference insert pause installed")
+        .arrived
+        .clone();
+    let (lock, cv) = &*arrived;
+    let mut ready = lock.lock().expect("reference insert pause arrived");
+    while !*ready {
+        ready = cv.wait(ready).expect("reference insert pause arrived wait");
+    }
+}
+
+#[cfg(test)]
+pub(super) fn release_reference_insert_pause() {
+    let release = REFERENCE_INSERT_PAUSE
+        .lock()
+        .expect("reference insert pause mutex")
+        .as_ref()
+        .expect("reference insert pause installed")
+        .release
+        .clone();
+    let (lock, cv) = &*release;
+    *lock.lock().expect("reference insert pause release") = true;
+    cv.notify_all();
+}
+
+#[cfg(test)]
+fn clear_reference_insert_pause() {
+    *REFERENCE_INSERT_PAUSE
+        .lock()
+        .expect("reference insert pause mutex") = None;
+}
+
+#[cfg(test)]
+struct ReferenceCommitPause {
+    root: PathBuf,
+    arrived: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+#[cfg(test)]
+static REFERENCE_COMMIT_PAUSE: Mutex<Option<ReferenceCommitPause>> = Mutex::new(None);
+#[cfg(test)]
+static REFERENCE_COMMIT_PAUSE_OWNER: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(super) fn pause_reference_commit(root: Option<&Path>) {
+    let Some(root) = root.and_then(|path| path.canonicalize().ok()) else {
+        return;
+    };
+    let pause = {
+        let guard = REFERENCE_COMMIT_PAUSE
+            .lock()
+            .expect("reference commit pause mutex");
+        guard.as_ref().and_then(|pause| {
+            (pause.root == root).then(|| (pause.arrived.clone(), pause.release.clone()))
+        })
+    };
+    let Some((arrived, release)) = pause else {
+        return;
+    };
+    let (arrived_lock, arrived_cv) = &*arrived;
+    *arrived_lock.lock().expect("reference commit pause arrived") = true;
+    arrived_cv.notify_all();
+    let (release_lock, release_cv) = &*release;
+    let mut released = release_lock.lock().expect("reference commit pause release");
+    while !*released {
+        released = release_cv
+            .wait(released)
+            .expect("reference commit pause release wait");
+    }
+}
+
+#[cfg(not(test))]
+pub(super) fn pause_reference_commit(_root: Option<&Path>) {}
+
+#[cfg(test)]
+struct ReferenceReturnPause {
+    root: PathBuf,
+    arrived: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    release: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+#[cfg(test)]
+static REFERENCE_RETURN_PAUSE: Mutex<Option<ReferenceReturnPause>> = Mutex::new(None);
+#[cfg(test)]
+static REFERENCE_RETURN_PAUSE_OWNER: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(super) fn pause_reference_return(root: Option<&Path>) {
+    let Some(root) = root.and_then(|path| path.canonicalize().ok()) else {
+        return;
+    };
+    let pause = {
+        let guard = REFERENCE_RETURN_PAUSE
+            .lock()
+            .expect("reference return pause mutex");
+        guard.as_ref().and_then(|pause| {
+            (pause.root == root).then(|| (pause.arrived.clone(), pause.release.clone()))
+        })
+    };
+    let Some((arrived, release)) = pause else {
+        return;
+    };
+    let (arrived_lock, arrived_cv) = &*arrived;
+    *arrived_lock.lock().expect("reference return pause arrived") = true;
+    arrived_cv.notify_all();
+    let (release_lock, release_cv) = &*release;
+    let mut released = release_lock.lock().expect("reference return pause release");
+    while !*released {
+        released = release_cv
+            .wait(released)
+            .expect("reference return pause release wait");
+    }
+}
+
+#[cfg(not(test))]
+pub(super) fn pause_reference_return(_root: Option<&Path>) {}
+
+#[cfg(test)]
+pub(super) struct ReferenceReturnPauseGuard {
+    _owner: MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for ReferenceReturnPauseGuard {
+    fn drop(&mut self) {
+        *REFERENCE_RETURN_PAUSE
+            .lock()
+            .expect("reference return pause mutex") = None;
+    }
+}
+
+#[cfg(test)]
+pub(super) fn install_reference_return_pause(root: &Path) -> ReferenceReturnPauseGuard {
+    let root = root.canonicalize().expect("return pause root");
+    let owner = REFERENCE_RETURN_PAUSE_OWNER
+        .lock()
+        .expect("reference return pause owner");
+    *REFERENCE_RETURN_PAUSE
+        .lock()
+        .expect("reference return pause mutex") = Some(ReferenceReturnPause {
+        root,
+        arrived: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+        release: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+    });
+    ReferenceReturnPauseGuard { _owner: owner }
+}
+
+#[cfg(test)]
+pub(super) fn wait_for_reference_return_pause() {
+    let arrived = REFERENCE_RETURN_PAUSE
+        .lock()
+        .expect("reference return pause mutex")
+        .as_ref()
+        .expect("reference return pause installed")
+        .arrived
+        .clone();
+    let (lock, cv) = &*arrived;
+    let mut ready = lock.lock().expect("reference return pause arrived");
+    while !*ready {
+        ready = cv.wait(ready).expect("reference return pause arrived wait");
+    }
+}
+
+#[cfg(test)]
+pub(super) fn release_reference_return_pause() {
+    let release = REFERENCE_RETURN_PAUSE
+        .lock()
+        .expect("reference return pause mutex")
+        .as_ref()
+        .expect("reference return pause installed")
+        .release
+        .clone();
+    let (lock, cv) = &*release;
+    *lock.lock().expect("reference return pause release") = true;
+    cv.notify_all();
+}
+
+#[cfg(test)]
+pub(super) struct ReferenceCommitPauseGuard {
+    _owner: MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for ReferenceCommitPauseGuard {
+    fn drop(&mut self) {
+        clear_reference_commit_pause();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn install_reference_commit_pause(root: &Path) -> ReferenceCommitPauseGuard {
+    let root = root.canonicalize().expect("commit pause root");
+    let owner = REFERENCE_COMMIT_PAUSE_OWNER
+        .lock()
+        .expect("reference commit pause owner");
+    *REFERENCE_COMMIT_PAUSE
+        .lock()
+        .expect("reference commit pause mutex") = Some(ReferenceCommitPause {
+        root,
+        arrived: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+        release: std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+    });
+    ReferenceCommitPauseGuard { _owner: owner }
+}
+
+#[cfg(test)]
+pub(super) fn wait_for_reference_commit_pause() {
+    let arrived = REFERENCE_COMMIT_PAUSE
+        .lock()
+        .expect("reference commit pause mutex")
+        .as_ref()
+        .expect("reference commit pause installed")
+        .arrived
+        .clone();
+    let (lock, cv) = &*arrived;
+    let mut ready = lock.lock().expect("reference commit pause arrived");
+    while !*ready {
+        ready = cv.wait(ready).expect("reference commit pause arrived wait");
+    }
+}
+
+#[cfg(test)]
+pub(super) fn release_reference_commit_pause() {
+    let release = REFERENCE_COMMIT_PAUSE
+        .lock()
+        .expect("reference commit pause mutex")
+        .as_ref()
+        .expect("reference commit pause installed")
+        .release
+        .clone();
+    let (lock, cv) = &*release;
+    *lock.lock().expect("reference commit pause release") = true;
+    cv.notify_all();
+}
+
+#[cfg(test)]
+fn clear_reference_commit_pause() {
+    *REFERENCE_COMMIT_PAUSE
+        .lock()
+        .expect("reference commit pause mutex") = None;
 }
 
 pub(super) fn selected_len(total: usize, limit: i64) -> usize {
@@ -260,4 +586,44 @@ pub fn tools_for_role(role: &str) -> Vec<ToolRef> {
         tools.push(payloads::tool());
     }
     tools
+}
+
+#[cfg(test)]
+mod pause_owner_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn insert_pause_cannot_replace_an_active_test_owner() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let first_guard = install_reference_insert_pause(first.path());
+        let (ready_send, ready_recv) = mpsc::channel();
+        let (installed_send, installed_recv) = mpsc::channel();
+        let second_root = second.path().to_path_buf();
+        let installer = std::thread::spawn(move || {
+            ready_send.send(()).unwrap();
+            let _second_guard = install_reference_insert_pause(&second_root);
+            installed_send.send(()).unwrap();
+        });
+        ready_recv.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            installed_recv
+                .recv_timeout(Duration::from_millis(100))
+                .is_err()
+        );
+        assert_eq!(
+            REFERENCE_INSERT_PAUSE
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .root,
+            first.path().canonicalize().unwrap()
+        );
+        drop(first_guard);
+        installed_recv.recv_timeout(Duration::from_secs(5)).unwrap();
+        installer.join().unwrap();
+    }
 }

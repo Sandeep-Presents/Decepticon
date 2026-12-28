@@ -16,11 +16,12 @@ It is **opt-in and off by default**: the slot factory returns nothing
 unless `DECEPTICON_HITL__ENABLED` is truthy, so default engagements never
 freeze waiting on a human.
 
-Source of record:
+Source of record for source Quantum:
+[`runtime/quantum-agent/src/hitl.rs`](../../runtime/quantum-agent/src/hitl.rs).
+The Python package path still uses
 [`middleware/hitl.py`](../../packages/decepticon/decepticon/middleware/hitl.py)
-(middleware, policy, transports) and
-[`agents/middleware_slots.py`](../../packages/decepticon/decepticon/agents/middleware_slots.py)
-(the opt-in slot factory).
+and
+[`agents/middleware_slots.py`](../../packages/decepticon/decepticon/agents/middleware_slots.py).
 
 ## Enabling it
 
@@ -31,15 +32,16 @@ the gate. When enabled, the factory builds the middleware with
 `DECEPTICON_ENGAGEMENT_ID` (default `default-engagement`), and the
 agent's role as `agent_name`.
 
-With `transport=None`, the middleware resolves a transport **per
+With `transport=None`, the Python middleware resolves a transport **per
 request** from `state["workspace_path"]` (falling back to
-`DECEPTICON_WORKSPACE_PATH`, then `/workspace`). The request's
-`engagement_name` state also takes precedence over the build-time
-`DECEPTICON_ENGAGEMENT_ID` fallback. The resolved transport is
+`DECEPTICON_WORKSPACE_PATH`, then `/workspace`). On that Python path, the
+request's `engagement_name` state also takes precedence over the build-time
+`DECEPTICON_ENGAGEMENT_ID` fallback. Source Quantum `hitl.rs` writes the
+build-time `DECEPTICON_ENGAGEMENT_ID` value only. The resolved transport is
 a [`FileBackedApprovalTransport`](#transports) writing
 `<workspace>/approvals/requests.jsonl` and
-`<workspace>/approvals/decisions.jsonl` — a contract shared with the web
-bridge. Per-request resolution matters because the standard graphs are
+`<workspace>/approvals/decisions.jsonl`. The OSS installer does not ship a
+web dashboard. Per-request resolution matters because the standard graphs are
 built once at import, but a long-lived server serves many engagements.
 
 ## Policy rules
@@ -54,6 +56,7 @@ A policy is a list of `ApprovalPolicyRule`. Each rule MUST set
 | `timeout_seconds` | `300.0` | How long to wait for an operator decision. |
 | `default_on_timeout` | `"deny"` | Action applied when no decision arrives in time. |
 | `reason` | `""` | Human-readable justification surfaced in the request. |
+| `audit_only` | `False` | Record the call and run it immediately, without waiting for a decision. |
 
 Resolution checks each rule in order: a technique-tag match (when the
 objective carries a tag) wins, otherwise a tool-pattern regex match. The
@@ -71,10 +74,12 @@ through.
 | `T1485` (Data Destruction) | 600 s | deny | Destructive operation. |
 | tool `^(sliver_implant\|sliver_generate\|c2_deploy)` | 300 s | deny | C2 implant deployment needs explicit approval. |
 | tool `^(sigma_to\|yara_to)_` | 180 s | deny | Pushing detection rules to production SIEM/EDR needs approval. |
-| tool `^bash$` | 120 s | **allow** | Informational — bash invocation logged for audit only. |
+| tool `^bash$` | none (`audit_only`) | — | Informational — bash invocation logged for audit only. |
 
-Note the `bash` rule defaults to **allow** on timeout: it exists so bash
-calls surface to the operator UI, not to block them.
+The `bash` rule is `audit_only`: the call is recorded and runs at once.
+Its record has `"kind": "approval_audit"` instead of `"approval_request"`,
+so operator UIs do not list it as pending. If the record cannot be written,
+the call does not run.
 
 ## Approval flow
 
@@ -83,7 +88,8 @@ On a matching tool call the middleware:
 1. **Builds** an `ApprovalRequest` — `request_id` (UUID), engagement and
    agent names, tool name, the tool args with secret keys redacted to
    `***REDACTED***`, the matched rule, and a reason.
-2. **Submits** it via `transport.submit(request)`.
+2. **Submits** it via `transport.submit(request)`. An `audit_only` rule
+   then runs the tool and skips the remaining steps.
 3. **Waits** with `transport.wait_for_decision(request_id, timeout)` up to
    the rule's `timeout_seconds`.
 4. **Applies** the decision:
@@ -91,16 +97,21 @@ On a matching tool call the middleware:
    - `deny` → return an error `ToolMessage` explaining the denial.
    - `redirect` → run the operator-supplied `redirect_args` instead.
    - no response within the timeout → fall back to the rule's
-     `default_on_timeout` (deny for safety, except the informational bash
-     rule).
+     `default_on_timeout` (deny for safety).
 
-Secret redaction covers keys such as `password`, `token`, `api_key`,
-`private_key`, `authorization`, `credentials`, `session`, and `cookie`.
+Secret redaction masks the value of any argument whose name looks like a
+secret (`db_password`, `accessToken`, `api_key`, `authorization`, `cookie`,
+and similar). Inside text such as a shell command it also masks common
+credential forms: `password=...`, `--token ...`, `mysql -p...`,
+`user:password@host`, `Authorization` and `Cookie` headers, private keys,
+and well-known token formats. Matching inside text is best effort: a secret
+in an unrecognised form (`echo hunter2 | sudo -S id`) is still written, so
+treat the `approvals/` directory as sensitive.
 
 ### Stack ordering
 
-HITL sits **above** the RoE gate so RoE refusals still fire after
-operator approval — operator approval cannot override RoE. This is
+HITL sits after `engagement-context` and `time-window`. Operator approval
+cannot widen OpenShell network scope or the RoE time windows. This is
 defense in depth: see [RoE Machine Enforcement](./roe-machine-enforcement.md).
 
 ## Transports
@@ -112,7 +123,7 @@ The middleware does not hardcode any event-log format; it talks to an
   single-process UIs. Operator code calls `provide_decision` to unblock a
   pending request.
 - **`FileBackedApprovalTransport`** — append-only JSONL queue. Writes
-  `approval_request` records to `requests.jsonl`; tails `decisions.jsonl`
+  `approval_request` and `approval_audit` records to `requests.jsonl`; tails `decisions.jsonl`
   for matching `approval_decision` records keyed by `request_id`. This is
   the transport the default factory resolves per workspace.
 
