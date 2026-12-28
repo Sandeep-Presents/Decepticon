@@ -17,6 +17,7 @@ dated version section and add a comparison link.
 
 ## [Unreleased]
 
+- Proposed append-only snapshot anchoring for `OpplanStateMiddleware` and `KgContextMiddleware` in the Quantum Rust runtime so LLM prefix caches survive OPPLAN and KG revision updates without mutating `request.system` or `state["messages"]` ([PR #2100](https://github.com/BitterSecurity/Decepticon/pull/2100); [issue #2068](https://github.com/BitterSecurity/Decepticon/issues/2068)).
 - Proposed rename of the interactive TypeScript client workspace to `clients/tui` and `@decepticon/tui`, with Docker build, CI, catalog and contributor paths updated; the installed command and image identity remain compatible ([PR #2162](https://github.com/BitterSecurity/Decepticon/pull/2162)).
 - Proposed v3 repository ownership plan for the Rust QuantumAgent consumer, migration helper, sandbox tools, clients and image delivery. It defines dependency direction and a measured Work-pin migration order; no paths or release behavior change in this documentation unit ([PR #2161](https://github.com/BitterSecurity/Decepticon/pull/2161)).
 - Changelog sync review for the merged #2110 finding telemetry status ([PR #2160](https://github.com/BitterSecurity/Decepticon/pull/2160)).
