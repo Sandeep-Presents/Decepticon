@@ -1,0 +1,183 @@
+# v2.2.2 to Rust agent server: installed upgrade and rollback
+
+`scripts/qualification/v222_upgrade_rollback.py` installs the published v2.2.2
+release, creates data through the running product, upgrades it to a candidate
+build and rolls it back. **The upgrade does not pass.** Rollback keeps every
+conversation that existed before the upgrade.
+
+No provider was called and no engagement ran against a target: a stub inside the
+script answers every model request, and the scope names only TEST-NET address
+`192.0.2.10`. No existing installation or user data was used.
+
+## What was measured
+
+| Item | Value |
+| --- | --- |
+| Old release | v2.2.2 installer, launcher and published images |
+| Candidate | built from main `2b567789`: launcher, Quantum agent, LiteLLM, Skillogy |
+| Sandbox | published 2.2.2 image retagged as the candidate (not built from main) |
+| Upgrade step | launcher, `docker-compose.yml`, `config/litellm.yaml` and `.version` replaced, as `decepticon update` does |
+| Host | Linux x86_64 cloud container, Docker 29.10.2 |
+
+`decepticon update` itself cannot be run: there is no published v3 release for it
+to download.
+
+## Results
+
+| Check | One chat run | State write, no run | Chat run, then v2.2.2 restarted |
+| --- | --- | --- | --- |
+| `decepticon migrate` keeps the conversation | fail | pass | fail |
+| Candidate `serve` starts on the installed home | fail | fail | fail |
+| Starts once `decepticon-public-web:local` is supplied by hand | pass | pass | pass |
+| Launcher commands, `status`, `.env`, workspace and `plan/roe.json` | pass | pass | pass |
+| New thread and chat run through port 2024, with token | pass | pass | pass |
+| Client without a token (as v2.2.2 allowed) | 401 | 401 | 401 |
+| Rollback: earlier conversations identical, both methods | pass | pass | pass |
+| Rollback: work started on the candidate still there | fail | fail | fail |
+
+Totals are 26 passed and 6 failed for one chat run, 27 and 4 for the state write, and
+27 and 6 for the restarted case.
+
+## What fails
+
+### 1. `migrate` refuses data written by an ordinary chat run
+
+| Case | First refusal |
+| --- | --- |
+| One chat run | `.langgraph_retry_counter.pckl: unhashable pickle dict key` |
+| Chat run, then restart | `.langgraph_checkpoint.2.pckl: unsupported pickle reduce __builtin__.bytes` |
+
+The retry counter holds one `{UUID: 1}` entry after a run. The migrator binaries
+built from the heads of #2090 (`9f655832`), #2099 (`f0a4dabf`), #2105
+(`e6d8b653`) and #2107 (`5797372b`) give the same two refusals on the same data.
+
+There is at least one more behind these. On a copy of the data with the retry
+counter emptied, and a scratch patch that accepts the empty `bytes` value (not
+part of this change), main refuses with `ops runs is not an empty list`.
+
+The one passing case writes thread state through the API without running the
+agent, which is how the earlier fixtures were made.
+
+### Retry counter provenance and recovery meaning
+
+The published v2.2.2 `uv.lock` pins `langgraph-runtime-inmem==0.30.0`
+(wheel SHA-256 `08a36b83b5e32fe6e30cb25062a1e671a42e2a0206e4043cc95f41198dcbbb12`)
+and `langgraph-api==0.10.0` (wheel SHA-256
+`f4b545bf1936c4e90bed1cc07a6852b1be37e1667007ab4736d800cc18e9f9b3`).
+Both downloaded wheels matched those lockfile digests. In the pinned in-memory
+runtime, `database.py:99-116` stores a UUID-keyed persistent attempt counter,
+and `ops.py:2339-2369` increments it when a pending run becomes running. The
+pinned API's `worker.py:223-245` uses the attempt to enforce
+`BG_JOB_MAX_RETRIES`; `stream.py:246-260,282` records the attempt in run
+metadata and the stream response. This is execution state, not an empty-file
+marker. Dropping a nonempty counter could change retry and observable stream
+behavior. These source observations do not by themselves define a safe mapping
+from old run IDs and attempts to Quantum execution state.
+
+The same pinned `langgraph-runtime-inmem==0.30.0` wheel shows another
+preservation case: `ops.py:2690-2724` removes a run from `ops.runs` but does not
+remove its UUID from the retry counter. The wheel's ordinary per-run counter
+update is the claim-time increment at `ops.py:2366`; `database.py:138-145`
+clears all counters when the entire in-memory connection is cleared. A stopped,
+otherwise valid source can therefore have a counter for a run no longer in
+`ops.runs`. The separate synthetic #2136 test with an empty ops file and a
+nonempty retry counter models this shape and correctly refuses it. This is
+not evidence that every such source can be resumed, but it rules out a
+lossless one-to-one mapping that keeps only counters joined to current runs.
+
+QuantumAgent's target `Run.attempt` starts at 1, represents the next attempt
+while pending, and increments when a running orphan is requeued
+(`model.rs:303-317`, `runs.rs:2511-2539` in its current main). The v2 counter
+instead records the number of claims already made. A direct copy of a v2
+pending run's count into `Run.attempt` would repeat an attempt number; a
+running row has a different recovery path, and the counter alone cannot
+derive target `drains` or `resume`. Before allowing nonempty counters, qualify
+pending, running, finished and deleted run cases at the retry limit, including
+restart and stream metadata. Preserve or explicitly account for orphan
+counter entries in the receipt; do not silently discard them during import.
+
+Separate PR #2136 teaches the decoder to read a protocol 2 UUID key and the
+zero-argument empty `bytes()` reduce. A synthetic nonempty retry source then
+reaches the explicit `contains unmapped data` refusal before target connection,
+with its original bytes preserved. #2136 does not migrate the counter or the
+nonempty `runs` collection; the installed measurements in this document have
+not been rerun against it.
+
+Answering **No, start fresh** works after the refusal. The new server then
+returns 404 for the old thread. The Python store is left unchanged.
+
+### 2. The candidate does not start on an installed home
+
+```text
+Error response from daemon: No such image: decepticon-public-web:local
+```
+
+`start` and `serve` enable the `openshell` profile, which includes
+`openshell-public-web-image`. That service builds from
+`containers/public-web.Dockerfile`, which an installed home does not have, the
+launcher passes `--no-build`, and the release workflow publishes no such image.
+
+To measure the rest, `--gateway-image-workaround alpine:3.20` tags an unrelated
+image under that name. It only satisfies startup; public web access through
+OpenShell was not exercised.
+
+### 3. The API on port 2024 now requires a token
+
+`POST /threads/search` without a token returns 401. With
+`DECEPTICON_QUANTUM_API_TOKEN`, which the launcher adds to `.env`, assistant
+search, thread creation and a chat run succeed. Other LangGraph API routes were
+not compared.
+
+### 4. Rollback does not carry new work back
+
+Both rollback methods (putting the old launcher and files back in place, and
+restoring the pre-upgrade backup into a new root) reopen v2.2.2 with identical
+conversations and kept workspace files. A thread started on the candidate lives
+only in Postgres and returns 404 on v2.2.2.
+
+The candidate appends to the engagement's `events.jsonl`; earlier lines are kept.
+It comments out the three stock LM Studio lines in `.env` and saves a backup.
+
+## Running it
+
+Needs Linux, Docker with Compose, the repository with tag `v2.2.2`, access to
+GitHub and `ghcr.io` (including `pkg-containers.githubusercontent.com`), the
+v2.2.2 images, and candidate images tagged
+`ghcr.io/bittersecurity/decepticon-{quantum-agent,litellm,skillogy,sandbox}:<tag>`.
+Run one copy at a time: the OpenShell gateway uses fixed host ports.
+
+```sh
+(cd clients/launcher && go build -ldflags \
+  "-X github.com/BitterSecurity/Decepticon/clients/launcher/cmd.version=3.0.0-dev" \
+  -o /tmp/decepticon-candidate .)
+
+python3 scripts/qualification/v222_upgrade_rollback.py \
+  --launcher /tmp/decepticon-candidate --tag 3.0.0-dev \
+  --report-dir /tmp/upgrade-report
+```
+
+Add `--dataset state-only` or `--restart-before-upgrade` for the other two cases.
+The script exits 1 while any check fails and writes `report.json` plus one log per
+launcher command. It removes its containers and volumes unless `--keep` is given,
+and leaves its `/tmp/decepticon-rollback-*` directories, which hold the backup.
+
+## Not covered
+
+Windows and macOS, a real model, the interactive CLI session, web, C2 and BHCE
+profiles, custom assistants, crons, Store items, an interrupted migration, and
+the published v3 images, which do not exist yet.
+
+## Rebase review, 2026-12-29 KST
+
+The two PR #2119 commits were replayed on Decepticon `main`
+`64b1e9af26bca25162e4761b95b93c98d115a091`. Only the root CHAGELOG
+entry conflicted; both Proposed entries were retained. The test script and
+the historical measurements above were not changed. Local Ruff check,
+Ruff format check, Python compilation, CLI `--help`, and Git whitespace check
+passed on the rebased head.
+
+No candidate Decepticon images were present in this cloud Docker image store.
+The installed upgrade and rollback test was not rerun on this head. The
+measurements above remain explicitly tied to `2b567789` and cannot qualify
+the current candidate. PR #2133's public-web release image work is still
+separate and has not been published or exercised by this test.
